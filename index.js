@@ -24,7 +24,7 @@
 
     // ===== 基础常量 =====
     const MODULE = 'yyyx_chat_color';
-    const VERSION = '1.2.13';
+    const VERSION = '1.2.14';
     const TAG = '[聊天文字调色]';
     const TARGET_KEYS = ['main', 'italic', 'quote'];
     const TARGET_LABELS = { main: '主要文本', italic: '斜体文本', quote: '引用文本' };
@@ -150,16 +150,23 @@
     function hexToHsv(hex) { return rgbToHsv(...hexToRgb(hex)); }
     function hsvToHex(h, s, v) { return rgbToHex(...hsvToRgb(h, s, v)); }
 
+    // 对已解析成 RGB 的色标做线性插值，返回 hex。高频取色（逐字渐变）时由调用方
+    // 先一次性解析色标，避免每个字符都重复 parse 色标字符串。
+    function colorAtRgb(rgbList, t) {
+        if (rgbList.length === 1) return rgbToHex(rgbList[0][0], rgbList[0][1], rgbList[0][2]);
+        const x = Math.min(1, Math.max(0, t)) * (rgbList.length - 1);
+        const i = Math.min(rgbList.length - 2, Math.floor(x));
+        const f = x - i;
+        const [r1, g1, b1] = rgbList[i];
+        const [r2, g2, b2] = rgbList[i + 1];
+        return rgbToHex(r1 + (r2 - r1) * f, g1 + (g2 - g1) * f, b1 + (b2 - b1) * f);
+    }
+
     // 多段渐变取色：t ∈ [0,1]，色标均匀分布
     function colorAt(stops, t) {
         const list = (stops && stops.length) ? stops : ['#ffffff'];
         if (list.length === 1) return list[0];
-        const x = Math.min(1, Math.max(0, t)) * (list.length - 1);
-        const i = Math.min(list.length - 2, Math.floor(x));
-        const f = x - i;
-        const [r1, g1, b1] = hexToRgb(list[i]);
-        const [r2, g2, b2] = hexToRgb(list[i + 1]);
-        return rgbToHex(r1 + (r2 - r1) * f, g1 + (g2 - g1) * f, b1 + (b2 - b1) * f);
+        return colorAtRgb(list.map(hexToRgb), t);
     }
 
     const shadowCache = new Map();
@@ -344,12 +351,13 @@
         for (const q of document.querySelectorAll('#chat .mes q, #chat .mes blockquote')) QSTATE.delete(q);
     }
 
-    // 按字素拆分（避免 emoji 组合序列被拆坏）
+    // 按字素拆分（避免 emoji 组合序列被拆坏）；Segmenter 实例复用，避免逐节点重建。
+    let graphemeSegmenter = null;
     function graphemes(s) {
         try {
             if (typeof Intl !== 'undefined' && Intl.Segmenter) {
-                const seg = new Intl.Segmenter(undefined, { granularity: 'grapheme' });
-                return [...seg.segment(s)].map(x => x.segment);
+                if (!graphemeSegmenter) graphemeSegmenter = new Intl.Segmenter(undefined, { granularity: 'grapheme' });
+                return [...graphemeSegmenter.segment(s)].map(x => x.segment);
             }
         } catch { /* 降级 */ }
         return Array.from(s);
@@ -609,7 +617,8 @@
     function tailMes(limit) {
         const c = chat.el;
         if (!c) return [];
-        const all = c.querySelectorAll('.mes');
+        // live 集合 + 从后向前取，避免每次为取尾条消息解析选择器并构建完整静态 NodeList
+        const all = c.getElementsByClassName('mes');
         const out = [];
         for (let i = all.length - 1; i >= 0 && out.length < limit; i--) out.push(all[i]);
         return out;
@@ -1142,6 +1151,7 @@
                 const rad = ((Number(cfg.angle) || 0) * Math.PI) / 180;
                 const sinA = Math.sin(rad), cosA = Math.cos(rad);
                 const stops = item.stops;
+                const stopsRgb = stops.map(hexToRgb);
                 const strength = cfg.glow
                     ? Math.max(0, Math.min(1, (Number(cfg.strength) || 0) / 100))
                     : 0;
@@ -1153,7 +1163,7 @@
                     // STOP_REACH 段 —— 与雨夜回响主题里「文字没走完整个渐变色盒」一致。
                     for (let i = 0; i < n; i++) {
                         const t = (n === 1) ? 0 : i / (n - 1);
-                        applySpan(spans[i], colorAt(stops, t * STOP_REACH), strength);
+                        applySpan(spans[i], colorAtRgb(stopsRgb, t * STOP_REACH), strength);
                     }
                     continue;
                 }
@@ -1176,7 +1186,7 @@
                     if (!hasBox) T = (n === 1) ? 0 : i / (n - 1);
                     else if (span2 < 1e-6) T = 0;
                     else T = Math.min(1, Math.max(0, (ts[i] - tmin) / span2));
-                    applySpan(spans[i], colorAt(stops, T * STOP_REACH), strength);
+                    applySpan(spans[i], colorAtRgb(stopsRgb, T * STOP_REACH), strength);
                 }
             }
         }
@@ -1835,8 +1845,8 @@
         }
     }
 
-    // 同步重染的上限只作为「极端兜底」：正常消息一律同步，
-    // 上限放得很宽（>2 万字的历史长文才会走防抖），否则正在流出的长回复会持续闪烁。
+    // 增量补染的字符数上限：超过后不再走「补新字」增量路径，改为整条重建
+    // （onChatMutation 里会清掉已处理标记，并入 v1.2.12 的 rAF 队列合并重建）。
     const SYNC_PAINT_MAX_CHARS = 20000;
     function syncPaintable(m) {
         if (!m || !m.isConnected) return false;
@@ -2480,7 +2490,7 @@
             gradientTextCss, glowFilter, targetDecl, buildColorCss, clearAllSpans,
             hexToRgb, rgbToHex, normHex, rgbToHsv, hsvToRgb, hexToHsv, hsvToHex,
             collectText, applyMes, restoreMes, finalizeGroups, applyGradientStyle, paintStreamChunk, repaintAll,
-            onChange, updateColorCss, reloadColorCss, scheduleColorReload, buildStreamCss, buildColorCss, debugInfo, snapshotState,
+            onChange, updateColorCss, reloadColorCss, scheduleColorReload, debugInfo, snapshotState,
             structSig, finalizeFromDom, paintChars, restyleAll, needRebuild,
             _setSettingsForTest: (s) => { settings = s; rev = JSON.stringify(settings); lastSig = structSig(); },
             _getSettingsForTest: () => settings,
