@@ -24,7 +24,7 @@
 
     // ===== 基础常量 =====
     const MODULE = 'yyyx_chat_color';
-    const VERSION = '1.2.14';
+    const VERSION = '1.2.15';
     const TAG = '[聊天文字调色]';
     const TARGET_KEYS = ['main', 'italic', 'quote'];
     const TARGET_LABELS = { main: '主要文本', italic: '斜体文本', quote: '引用文本' };
@@ -348,7 +348,7 @@
             delete m.dataset.yyxRev;
             delete m.dataset.yyxStream;
         }
-        for (const q of document.querySelectorAll('#chat .mes q, #chat .mes blockquote')) QSTATE.delete(q);
+        for (const q of document.querySelectorAll('#chat .mes q, #chat .mes blockquote')) { QSTATE.delete(q); QSEEN.delete(q); }
     }
 
     // 按字素拆分（避免 emoji 组合序列被拆坏）；Segmenter 实例复用，避免逐节点重建。
@@ -985,6 +985,9 @@
 
     // 引用解析状态按元素保存：流式增量包裹时，后续文本节点要接着上一段引号状态继续。
     const QSTATE = new WeakMap();
+    // 已处理过的文本节点（按 q/blockquote 宿主隔离）：增量只补新增节点，
+    // 避免宿主内旧的引号外叙述被上一帧残留的「引号未闭合」状态误染。
+    const QSEEN = new WeakMap();
 
     function paintGradient(el, cfg, granularity, groups, extraSkip) {
         const stops = stopsOf(cfg);
@@ -1000,6 +1003,11 @@
         // 组号 / 引号状态从上次包裹处延续，保证流式增量追加时不会和已有分组串在一起
         let gid = Number(el.dataset.yyxG || 0) || 0;
         let qstate = byQuote ? (QSTATE.get(el) || null) : null;
+        let seen = null;
+        if (byQuote) {
+            seen = QSEEN.get(el);
+            if (!seen) { seen = new WeakSet(); QSEEN.set(el, seen); }
+        }
         const kindAttr = byQuote ? 'quote' : byEm ? 'em' : 'main';
         const getList = (g) => {
             let L = key.get(g);
@@ -1007,6 +1015,8 @@
             return L;
         };
         for (const n of collectText(el, extraSkip)) {
+            if (seen && seen.has(n)) continue;
+            if (seen) seen.add(n);
             if (!n.nodeValue.trim()) continue; // 纯空白节点无可见颜色，跳过
             const chars = graphemes(n.nodeValue || '');
             if (!chars.length) continue;
@@ -1016,7 +1026,14 @@
                 const r = quoteSegments(chars, gid, qstate);
                 qstate = r.state;
                 let plain = '';
-                const flushPlain = () => { if (plain) { frag.appendChild(document.createTextNode(plain)); plain = ''; } };
+                const flushPlain = () => {
+                    if (plain) {
+                        const t = document.createTextNode(plain);
+                        seen.add(t); // 引号外叙述节点：下次增量跳过，避免残留引号状态误染
+                        frag.appendChild(t);
+                        plain = '';
+                    }
+                };
                 for (let i = 0; i < chars.length; i++) {
                     const g = r.segs[i];
                     if (g == null) { plain += chars[i]; continue; }
@@ -1067,6 +1084,9 @@
     // 这里直接在纯文本节点上按引号对分段染色，叙述文字保留原色；开合状态按消息延续，
     // 跨段落的未闭合引号不会断档。
     const PLAIN_QSTATE = new WeakMap();
+    // 已处理过的纯文本节点（按消息隔离）：增量补染只补新增节点，避免旧的引号外叙述
+    // 被上一帧残留的「引号未闭合」状态重新扫到而误染成引用色。
+    const PLAIN_SEEN = new WeakMap();
     function paintPlainQuotes(root, cfg, groups) {
         if (!root || !cfg || cfg.mode === 'theme') return;
         const stops = stopsOf(cfg);
@@ -1074,6 +1094,8 @@
         if (!key) { key = new Map(); groups.set(root, key); }
         let state = PLAIN_QSTATE.get(root) || { inQuote: false, closer: null, cur: null };
         let gid = Number(root.dataset.yyxPlainG || 0) || 0;
+        let seen = PLAIN_SEEN.get(root);
+        if (!seen) { seen = new WeakSet(); PLAIN_SEEN.set(root, seen); }
         const getList = (g) => {
             let L = key.get(g);
             if (!L) { L = { spans: [], cfg, stops, order: true }; key.set(g, L); }
@@ -1081,6 +1103,8 @@
         };
         const extraSkip = 'em, i, q, blockquote, code, pre, [data-yyx="ch"], [data-yyx="sol"]';
         for (const n of collectText(root, extraSkip)) {
+            if (seen.has(n)) continue;
+            seen.add(n);
             if (!n.nodeValue.trim()) continue;
             const chars = graphemes(n.nodeValue || '');
             if (!chars.length) continue;
@@ -1088,7 +1112,14 @@
             state = r.state; gid = r.gid;
             const frag = document.createDocumentFragment();
             let plain = '';
-            const flushPlain = () => { if (plain) { frag.appendChild(document.createTextNode(plain)); plain = ''; } };
+            const flushPlain = () => {
+                if (plain) {
+                    const t = document.createTextNode(plain);
+                    seen.add(t); // 引号外叙述节点：下次增量跳过，避免残留引号状态误染
+                    frag.appendChild(t);
+                    plain = '';
+                }
+            };
             for (let i = 0; i < chars.length; i++) {
                 const g = r.segs[i];
                 if (g == null) { plain += chars[i]; continue; }
@@ -1211,10 +1242,10 @@
         }
         // v1.2.11：引号开合状态一并作废。整段重建后若沿用上一帧残留的 inQuote 状态，
         // 新引号会被误判成闭引号，分段/组号在帧之间漂移，尾字取色位置随之粉↔蓝振荡。
-        for (const q of mes.querySelectorAll('q, blockquote')) QSTATE.delete(q);
+        for (const q of mes.querySelectorAll('q, blockquote')) { QSTATE.delete(q); QSEEN.delete(q); }
         // 纯文本引号兜底的开合状态与组号一并作废
         const mt0 = mes.querySelector('.mes_text');
-        if (mt0) { PLAIN_QSTATE.delete(mt0); delete mt0.dataset.yyxPlainG; }
+        if (mt0) { PLAIN_QSTATE.delete(mt0); PLAIN_SEEN.delete(mt0); delete mt0.dataset.yyxPlainG; }
     }
 
     const MES_SIG = new WeakMap();   // 消息上次染完时的纯文本指纹（用于忽略自己写入产生的 DOM 回声）
@@ -1683,14 +1714,15 @@
         try {
             for (const m of streamQueue) {
                 if (!m.isConnected) continue;
-                paintNow(m, false);
+                paintNow(m, m.__yyyxInc === true);
             }
         } finally {
             applying = false;
             streamQueue.clear();
         }
     }
-    function queueStream(m) {
+    function queueStream(m, incremental) {
+        if (incremental) m.__yyyxInc = true; else delete m.__yyyxInc;
         streamQueue.add(m);
         if (streamRaf != null) return;
         // rAF 回调在下一次绘制之前执行，不会露出「先兜底、后逐字」的中间帧；
@@ -1797,9 +1829,11 @@
             // 保持元素级渐变 + 光晕，避免反复失败把界面拖住。
             if (streaming && isLocked(m)) { lock.skips++; continue; }
             // 结构还在（span 未被抹掉，只是文字增加了）：保留标记，走增量，已有 span 原地复用。
-            // 增量补染只花 2~3ms（实测），继续保留。
-            if (hasSpans && streaming && syncPaintable(m)) {
-                paintNow(m, true);
+            // 普通长度在观察器回调里同步补染（2~3ms）；超长消息把增量也并入 rAF 队列，
+            // 同一帧的多个 chunk 合并成一次，避免超长消息同步重算堵主线程。
+            if (hasSpans && streaming) {
+                if (syncPaintable(m)) paintNow(m, true);
+                else queueStream(m, true);
                 continue;
             }
             // 酒馆/外部改动了消息 DOM（流式重建、编辑、swipe、删除重插等）会抹掉逐字 span，
@@ -1845,8 +1879,8 @@
         }
     }
 
-    // 增量补染的字符数上限：超过后不再走「补新字」增量路径，改为整条重建
-    // （onChatMutation 里会清掉已处理标记，并入 v1.2.12 的 rAF 队列合并重建）。
+    // 增量补染的字符数上限：超过后不再在观察器回调里同步补染，改为并入 rAF 队列的增量
+    // （仍是增量、不拆老 span；同一帧多个 chunk 合并成一次，避免超长消息同步重算堵主线程）。
     const SYNC_PAINT_MAX_CHARS = 20000;
     function syncPaintable(m) {
         if (!m || !m.isConnected) return false;
