@@ -24,7 +24,7 @@
 
     // ===== 基础常量 =====
     const MODULE = 'yyyx_chat_color';
-    const VERSION = '1.2.16';
+    const VERSION = '1.2.17';
     const TAG = '[聊天文字调色]';
     const TARGET_KEYS = ['main', 'italic', 'quote'];
     const TARGET_LABELS = { main: '主要文本', italic: '斜体文本', quote: '引用文本' };
@@ -710,6 +710,7 @@
     let uiKey = 'main';           // 当前选中的文字类型标签
     let openPickerEl = null;      // 当前展开的取色器
     let openPickerBtn = null;
+    let openPickerResize = null;  // 取色器窗口 resize 监听（关闭时清理）
     const pendingMes = new Set();
     // v1.2.12：流式全量重建队列。同一帧内多个 MO 批次只合并成一次 rAF 重染，
     // 避免每个 chunk 都在观察器回调里同步堵一次主线程（长消息单次重建可达数百毫秒）。
@@ -828,21 +829,17 @@
 .yyx-slotpreview .yyx-sw { width: .95em; height: .95em; border-radius: 3px; }
 .yyx-slotempty { opacity: .55; }
 .yyx-picker { border: 1px solid var(--SmartThemeBorderColor, rgba(255,255,255,.15)); border-radius: 8px; padding: 8px; margin: 6px 0; background: var(--SmartThemeBlurTintColor, rgba(0,0,0,.25)); }
-.yyx-picker-top { display: flex; gap: 8px; }
-.yyx-sv { border: 1px solid var(--SmartThemeBorderColor, rgba(255,255,255,.2)); border-radius: 6px; cursor: crosshair; touch-action: none; }
-.yyx-hue { position: relative; width: 18px; height: 120px; border-radius: 6px; border: 1px solid var(--SmartThemeBorderColor, rgba(255,255,255,.2)); cursor: ns-resize; touch-action: none; background: linear-gradient(to bottom, #ff0000 0%, #ffff00 16.7%, #00ff00 33.3%, #00ffff 50%, #0000ff 66.7%, #ff00ff 83.3%, #ff0000 100%); }
+.yyx-picker-main { display: flex; gap: 8px; align-items: stretch; }
+.yyx-sv { flex: 1 1 auto; min-width: 0; height: 120px; border: 1px solid var(--SmartThemeBorderColor, rgba(255,255,255,.2)); border-radius: 6px; cursor: crosshair; touch-action: none; }
+.yyx-hue { position: relative; flex: none; width: 18px; height: 120px; border-radius: 6px; border: 1px solid var(--SmartThemeBorderColor, rgba(255,255,255,.2)); cursor: ns-resize; touch-action: none; background: linear-gradient(to bottom, #ff0000 0%, #ffff00 16.7%, #00ff00 33.3%, #00ffff 50%, #0000ff 66.7%, #ff00ff 83.3%, #ff0000 100%); }
 .yyx-hue-knob { position: absolute; left: -3px; width: 22px; height: 6px; margin-top: -3px; border-radius: 3px; background: #fff; border: 1px solid rgba(0,0,0,.55); pointer-events: none; box-sizing: border-box; }
-.yyx-picker-side { display: flex; flex-direction: column; justify-content: flex-start; align-items: stretch; flex: 1 1 auto; min-width: 0; gap: 8px; }
-.yyx-side-row { display: flex; align-items: center; gap: 6px; }
+.yyx-ctrl-row { display: flex; align-items: center; gap: 6px; margin-top: 8px; }
 .yyx-side-lbl { opacity: .7; flex: none; width: 2.6em; }
 .yyx-prev { width: 1.7em; height: 1.7em; border-radius: 6px; flex: none; }
-.yyx-prevhex { font-variant-numeric: tabular-nums; opacity: .95; }
-.yyx-side-row .yyx-in { flex: 1 1 0; min-width: 0; }
-.yyx-rgbrow { flex-wrap: wrap; }
-.yyx-rgbrow .yyx-side-lbl { flex: 0 0 100%; width: 100%; }
-.yyx-side-row .yyx-fnum { flex: 1 1 0; min-width: 0; padding: 3px 2px; text-align: center; -moz-appearance: textfield; appearance: textfield; }
-.yyx-side-row .yyx-fnum::-webkit-outer-spin-button, .yyx-side-row .yyx-fnum::-webkit-inner-spin-button { -webkit-appearance: none; margin: 0; }
-.yyx-picker-actions { display: flex; justify-content: flex-end; margin-top: 2px; }
+.yyx-ctrl-row .yyx-fhex { flex: 1 1 auto; min-width: 0; text-align: center; font-variant-numeric: tabular-nums; }
+.yyx-ctrl-row .yyx-fnum { flex: 1 1 0; min-width: 0; padding: 3px 2px; text-align: center; -moz-appearance: textfield; appearance: textfield; }
+.yyx-ctrl-row .yyx-fnum::-webkit-outer-spin-button, .yyx-ctrl-row .yyx-fnum::-webkit-inner-spin-button { -webkit-appearance: none; margin: 0; }
+.yyx-picker-ok { flex: none; margin-left: auto; }
 .yyx-pickbtn.yyx-active { outline: 1px solid var(--SmartThemeQuoteColor, rgba(255,255,255,.5)); }
 `;
         document.head.appendChild(st);
@@ -2007,21 +2004,31 @@
     function closeOpenPicker() {
         if (openPickerEl) { openPickerEl.remove(); openPickerEl = null; }
         if (openPickerBtn) { openPickerBtn.removeClass('yyx-active'); openPickerBtn = null; }
+        if (openPickerResize) {
+            try { window.removeEventListener('resize', openPickerResize); } catch { /* 忽略 */ }
+            openPickerResize = null;
+        }
     }
 
     function buildPicker(currentHex, onCommit) {
         const hsv = hexToHsv(currentHex);
         const $box = $(`
         <div class="yyx-picker">
-          <div class="yyx-picker-top">
-            <canvas class="yyx-sv" width="176" height="120"></canvas>
+          <div class="yyx-picker-main">
+            <canvas class="yyx-sv"></canvas>
             <div class="yyx-hue"><div class="yyx-hue-knob"></div></div>
-            <div class="yyx-picker-side">
-              <div class="yyx-side-row"><span class="yyx-sw yyx-prev"></span><span class="yyx-prevhex"></span></div>
-              <div class="yyx-side-row"><span class="yyx-side-lbl">Hex</span><input type="text" class="yyx-in yyx-fhex" maxlength="7" spellcheck="false"></div>
-              <div class="yyx-side-row yyx-rgbrow"><span class="yyx-side-lbl">RGB</span><input type="number" class="yyx-in yyx-fnum" min="0" max="255" step="1"><input type="number" class="yyx-in yyx-fnum" min="0" max="255" step="1"><input type="number" class="yyx-in yyx-fnum" min="0" max="255" step="1"></div>
-              <div class="yyx-picker-actions"><button type="button" class="menu_button yyx-picker-ok">确定</button></div>
-            </div>
+          </div>
+          <div class="yyx-ctrl-row">
+            <span class="yyx-sw yyx-prev"></span>
+            <input type="text" class="yyx-in yyx-fhex" maxlength="7" spellcheck="false">
+            <span class="yyx-side-lbl">Hex</span>
+          </div>
+          <div class="yyx-ctrl-row">
+            <span class="yyx-side-lbl">RGB</span>
+            <input type="number" class="yyx-in yyx-fnum" min="0" max="255" step="1">
+            <input type="number" class="yyx-in yyx-fnum" min="0" max="255" step="1">
+            <input type="number" class="yyx-in yyx-fnum" min="0" max="255" step="1">
+            <button type="button" class="menu_button yyx-picker-ok">确定</button>
           </div>
         </div>`);
         const canvas = $box.find('.yyx-sv')[0];
@@ -2030,31 +2037,33 @@
         const $knob = $box.find('.yyx-hue-knob');
         let h = hsv[0], s = hsv[1], v = hsv[2];
         let active = false;
+        let dprScale = 1;
 
         function drawSV() {
+            const W = canvas.width, H = canvas.height;
             ctx2d.fillStyle = `hsl(${h}, 100%, 50%)`;
-            ctx2d.fillRect(0, 0, 176, 120);
-            const gx = ctx2d.createLinearGradient(0, 0, 176, 0);
+            ctx2d.fillRect(0, 0, W, H);
+            const gx = ctx2d.createLinearGradient(0, 0, W, 0);
             gx.addColorStop(0, '#ffffff');
             gx.addColorStop(1, 'rgba(255,255,255,0)');
             ctx2d.fillStyle = gx;
-            ctx2d.fillRect(0, 0, 176, 120);
-            const gy = ctx2d.createLinearGradient(0, 0, 0, 120);
+            ctx2d.fillRect(0, 0, W, H);
+            const gy = ctx2d.createLinearGradient(0, 0, 0, H);
             gy.addColorStop(0, 'rgba(0,0,0,0)');
             gy.addColorStop(1, '#000000');
             ctx2d.fillStyle = gy;
-            ctx2d.fillRect(0, 0, 176, 120);
-            const px = (s / 100) * 176;
-            const py = (1 - v / 100) * 120;
+            ctx2d.fillRect(0, 0, W, H);
+            const px = (s / 100) * W;
+            const py = (1 - v / 100) * H;
             ctx2d.strokeStyle = '#ffffff';
-            ctx2d.lineWidth = 2;
+            ctx2d.lineWidth = 2 * dprScale;
             ctx2d.beginPath();
-            ctx2d.arc(px, py, 6, 0, Math.PI * 2);
+            ctx2d.arc(px, py, 6 * dprScale, 0, Math.PI * 2);
             ctx2d.stroke();
             ctx2d.strokeStyle = 'rgba(0,0,0,0.55)';
-            ctx2d.lineWidth = 1;
+            ctx2d.lineWidth = 1 * dprScale;
             ctx2d.beginPath();
-            ctx2d.arc(px, py, 7.5, 0, Math.PI * 2);
+            ctx2d.arc(px, py, 7.5 * dprScale, 0, Math.PI * 2);
             ctx2d.stroke();
         }
 
@@ -2063,8 +2072,7 @@
             $knob.css('top', `${(h / 360) * 100}%`);
             const hex = hsvToHex(h, s, v);
             $box.find('.yyx-prev').css('background', hex);
-            $box.find('.yyx-prevhex').text('#' + hex.slice(1).toUpperCase());
-            $box.find('.yyx-fhex').val(hex.slice(1).toUpperCase());
+            $box.find('.yyx-fhex').val('#' + hex.slice(1).toUpperCase());
             const [r, g, b] = hsvToRgb(h, s, v);
             const nums = $box.find('.yyx-fnum');
             nums.eq(0).val(r); nums.eq(1).val(g); nums.eq(2).val(b);
@@ -2121,7 +2129,24 @@
         });
         $box.find('.yyx-picker-ok').on('click', () => { closeOpenPicker(); });
 
-        render(false);
+        function fitCanvas() {
+            const rect = canvas.getBoundingClientRect();
+            const dpr = (typeof window !== 'undefined' && window.devicePixelRatio) || 1;
+            dprScale = dpr;
+            const w = Math.max(60, Math.round(rect.width * dpr));
+            const h = Math.max(60, Math.round(rect.height * dpr));
+            if (canvas.width !== w || canvas.height !== h) {
+                canvas.width = w;
+                canvas.height = h;
+            }
+        }
+        // 首次渲染放到下一帧：此时取色器已插入 DOM，才能量到真实宽度
+        const redraw = () => { fitCanvas(); render(false); };
+        if (typeof requestAnimationFrame === 'function') requestAnimationFrame(redraw);
+        else setTimeout(redraw, 0);
+        // 旋转屏幕 / 窗口变化时重新适配色板尺寸
+        openPickerResize = redraw;
+        if (typeof window !== 'undefined' && window.addEventListener) window.addEventListener('resize', redraw);
         return $box;
     }
 
