@@ -24,7 +24,7 @@
 
     // ===== 基础常量 =====
     const MODULE = 'yyyx_chat_color';
-    const VERSION = '1.2.15';
+    const VERSION = '1.2.16';
     const TAG = '[聊天文字调色]';
     const TARGET_KEYS = ['main', 'italic', 'quote'];
     const TARGET_LABELS = { main: '主要文本', italic: '斜体文本', quote: '引用文本' };
@@ -838,7 +838,9 @@
 .yyx-prev { width: 1.7em; height: 1.7em; border-radius: 6px; flex: none; }
 .yyx-prevhex { font-variant-numeric: tabular-nums; opacity: .95; }
 .yyx-side-row .yyx-in { flex: 1 1 0; min-width: 0; }
-.yyx-side-row .yyx-fnum { flex: 1 1 0; min-width: 3.2em; -moz-appearance: textfield; appearance: textfield; }
+.yyx-rgbrow { flex-wrap: wrap; }
+.yyx-rgbrow .yyx-side-lbl { flex: 0 0 100%; width: 100%; }
+.yyx-side-row .yyx-fnum { flex: 1 1 0; min-width: 0; padding: 3px 2px; text-align: center; -moz-appearance: textfield; appearance: textfield; }
 .yyx-side-row .yyx-fnum::-webkit-outer-spin-button, .yyx-side-row .yyx-fnum::-webkit-inner-spin-button { -webkit-appearance: none; margin: 0; }
 .yyx-picker-actions { display: flex; justify-content: flex-end; margin-top: 2px; }
 .yyx-pickbtn.yyx-active { outline: 1px solid var(--SmartThemeQuoteColor, rgba(255,255,255,.5)); }
@@ -2017,7 +2019,7 @@
             <div class="yyx-picker-side">
               <div class="yyx-side-row"><span class="yyx-sw yyx-prev"></span><span class="yyx-prevhex"></span></div>
               <div class="yyx-side-row"><span class="yyx-side-lbl">Hex</span><input type="text" class="yyx-in yyx-fhex" maxlength="7" spellcheck="false"></div>
-              <div class="yyx-side-row"><span class="yyx-side-lbl">RGB</span><input type="number" class="yyx-in yyx-fnum" min="0" max="255" step="1"><input type="number" class="yyx-in yyx-fnum" min="0" max="255" step="1"><input type="number" class="yyx-in yyx-fnum" min="0" max="255" step="1"></div>
+              <div class="yyx-side-row yyx-rgbrow"><span class="yyx-side-lbl">RGB</span><input type="number" class="yyx-in yyx-fnum" min="0" max="255" step="1"><input type="number" class="yyx-in yyx-fnum" min="0" max="255" step="1"><input type="number" class="yyx-in yyx-fnum" min="0" max="255" step="1"></div>
               <div class="yyx-picker-actions"><button type="button" class="menu_button yyx-picker-ok">确定</button></div>
             </div>
           </div>
